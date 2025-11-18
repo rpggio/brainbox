@@ -1,0 +1,566 @@
+-- Comprehensive Functional Tests for Notes API
+-- This file contains extensive tests for all API functionality
+
+use .notes Note NoteId CreateNoteRequest UpdateNoteRequest
+use .storage Storage
+use .handlers HandlerContext ApiResponse
+use .handlers createNoteHandler getNoteHandler listNotesHandler
+use .handlers updateNoteHandler deleteNoteHandler searchByTagHandler
+use .handlers searchByTextHandler getAllTagsHandler getStatsHandler
+
+-- Test utilities
+unique type TestResult
+  = Pass Text
+  | Fail Text Text  -- test name, error message
+
+-- Test context helper
+createTestContext : '{IO} HandlerContext
+createTestContext = do
+  storage = Ref.new Storage.empty
+  idCounter = Ref.new 0
+
+  let
+    getTimestamp = do
+      -- Return incrementing timestamps for testing
+      current = Ref.read idCounter
+      Ref.write idCounter (current + 1)
+      1000000 + current
+
+    generateId = do
+      current = Ref.read idCounter
+      Ref.write idCounter (current + 1)
+      "test-note-" ++ Nat.toText current
+  in
+    HandlerContext.HandlerContext storage getTimestamp generateId
+
+-- Assert helper
+assert : Text -> Boolean -> TestResult
+assert testName condition =
+  if condition then
+    TestResult.Pass testName
+  else
+    TestResult.Fail testName "Assertion failed"
+
+-- Assert equals helper
+assertEqual : Text -> a -> a -> TestResult
+assertEqual testName expected actual =
+  if expected == actual then
+    TestResult.Pass testName
+  else
+    TestResult.Fail testName ("Expected " ++ Debug.toText expected ++ " but got " ++ Debug.toText actual)
+
+-- Test: Create a note
+test.createNote : '{IO} TestResult
+test.createNote = do
+  ctx = createTestContext()
+  request = CreateNoteRequest.CreateNoteRequest "Test Note" "Test content" ["test", "example"]
+
+  result = createNoteHandler ctx request
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Create note returns 201 status"
+    _ ->
+      TestResult.Fail "Create note" "Expected 201 status code"
+
+-- Test: Create multiple notes
+test.createMultipleNotes : '{IO} TestResult
+test.createMultipleNotes = do
+  ctx = createTestContext()
+
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Content 1" ["tag1"]
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Content 2" ["tag2"]
+  req3 = CreateNoteRequest.CreateNoteRequest "Note 3" "Content 3" ["tag1", "tag2"]
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  storage = Ref.read ctx.storage
+  count = Storage.count storage
+
+  assert "Create multiple notes" (count == 3)
+
+-- Test: Get existing note
+test.getNoteExists : '{IO} TestResult
+test.getNoteExists = do
+  ctx = createTestContext()
+  request = CreateNoteRequest.CreateNoteRequest "Test Note" "Test content" ["test"]
+
+  -- Create a note first
+  createResult = createNoteHandler ctx request
+  noteId = match !createResult with
+    ApiResponse.Success _ body ->
+      -- Extract ID from response (simplified)
+      "test-note-0"
+    _ -> "unknown"
+
+  -- Get the note
+  getResult = getNoteHandler ctx noteId
+
+  match !getResult with
+    ApiResponse.Success 200 _ ->
+      TestResult.Pass "Get existing note returns 200"
+    _ ->
+      TestResult.Fail "Get existing note" "Expected 200 status code"
+
+-- Test: Get non-existent note
+test.getNoteNotFound : '{IO} TestResult
+test.getNoteNotFound = do
+  ctx = createTestContext()
+  result = getNoteHandler ctx "non-existent-id"
+
+  match !result with
+    ApiResponse.Error 404 _ ->
+      TestResult.Pass "Get non-existent note returns 404"
+    _ ->
+      TestResult.Fail "Get non-existent note" "Expected 404 status code"
+
+-- Test: List notes when empty
+test.listNotesEmpty : '{IO} TestResult
+test.listNotesEmpty = do
+  ctx = createTestContext()
+  result = listNotesHandler ctx
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if body == "[]" then
+        TestResult.Pass "List empty notes returns empty array"
+      else
+        TestResult.Fail "List empty notes" "Expected empty array"
+    _ ->
+      TestResult.Fail "List empty notes" "Expected 200 status code"
+
+-- Test: List notes with content
+test.listNotesWithContent : '{IO} TestResult
+test.listNotesWithContent = do
+  ctx = createTestContext()
+
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Content 1" []
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Content 2" []
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+
+  result = listNotesHandler ctx
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      -- Check that body is not empty array
+      if body != "[]" then
+        TestResult.Pass "List notes with content returns non-empty array"
+      else
+        TestResult.Fail "List notes with content" "Expected non-empty array"
+    _ ->
+      TestResult.Fail "List notes with content" "Expected 200 status code"
+
+-- Test: Update note title
+test.updateNoteTitle : '{IO} TestResult
+test.updateNoteTitle = do
+  ctx = createTestContext()
+  createReq = CreateNoteRequest.CreateNoteRequest "Original Title" "Content" []
+
+  _ = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  updateReq = UpdateNoteRequest.UpdateNoteRequest (Some "Updated Title") None None
+  result = updateNoteHandler ctx noteId updateReq
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      -- Verify the response contains updated title
+      if Text.contains "Updated Title" body then
+        TestResult.Pass "Update note title succeeds"
+      else
+        TestResult.Fail "Update note title" "Title not updated in response"
+    _ ->
+      TestResult.Fail "Update note title" "Expected 200 status code"
+
+-- Test: Update note content
+test.updateNoteContent : '{IO} TestResult
+test.updateNoteContent = do
+  ctx = createTestContext()
+  createReq = CreateNoteRequest.CreateNoteRequest "Title" "Original content" []
+
+  _ = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  updateReq = UpdateNoteRequest.UpdateNoteRequest None (Some "Updated content") None
+  result = updateNoteHandler ctx noteId updateReq
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if Text.contains "Updated content" body then
+        TestResult.Pass "Update note content succeeds"
+      else
+        TestResult.Fail "Update note content" "Content not updated in response"
+    _ ->
+      TestResult.Fail "Update note content" "Expected 200 status code"
+
+-- Test: Update note tags
+test.updateNoteTags : '{IO} TestResult
+test.updateNoteTags = do
+  ctx = createTestContext()
+  createReq = CreateNoteRequest.CreateNoteRequest "Title" "Content" ["old-tag"]
+
+  _ = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  updateReq = UpdateNoteRequest.UpdateNoteRequest None None (Some ["new-tag", "another-tag"])
+  result = updateNoteHandler ctx noteId updateReq
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if Text.contains "new-tag" body && Text.contains "another-tag" body then
+        TestResult.Pass "Update note tags succeeds"
+      else
+        TestResult.Fail "Update note tags" "Tags not updated in response"
+    _ ->
+      TestResult.Fail "Update note tags" "Expected 200 status code"
+
+-- Test: Update non-existent note
+test.updateNonExistentNote : '{IO} TestResult
+test.updateNonExistentNote = do
+  ctx = createTestContext()
+  updateReq = UpdateNoteRequest.UpdateNoteRequest (Some "Title") None None
+  result = updateNoteHandler ctx "non-existent-id" updateReq
+
+  match !result with
+    ApiResponse.Error 404 _ ->
+      TestResult.Pass "Update non-existent note returns 404"
+    _ ->
+      TestResult.Fail "Update non-existent note" "Expected 404 status code"
+
+-- Test: Delete existing note
+test.deleteNote : '{IO} TestResult
+test.deleteNote = do
+  ctx = createTestContext()
+  createReq = CreateNoteRequest.CreateNoteRequest "To Delete" "Content" []
+
+  _ = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  result = deleteNoteHandler ctx noteId
+
+  match !result with
+    ApiResponse.Success 204 _ ->
+      -- Verify note is actually deleted
+      storage = Ref.read ctx.storage
+      count = Storage.count storage
+      if count == 0 then
+        TestResult.Pass "Delete note succeeds and removes from storage"
+      else
+        TestResult.Fail "Delete note" "Note still in storage after delete"
+    _ ->
+      TestResult.Fail "Delete note" "Expected 204 status code"
+
+-- Test: Delete non-existent note
+test.deleteNonExistentNote : '{IO} TestResult
+test.deleteNonExistentNote = do
+  ctx = createTestContext()
+  result = deleteNoteHandler ctx "non-existent-id"
+
+  match !result with
+    ApiResponse.Error 404 _ ->
+      TestResult.Pass "Delete non-existent note returns 404"
+    _ ->
+      TestResult.Fail "Delete non-existent note" "Expected 404 status code"
+
+-- Test: Search by tag
+test.searchByTag : '{IO} TestResult
+test.searchByTag = do
+  ctx = createTestContext()
+
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Content 1" ["work", "important"]
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Content 2" ["personal"]
+  req3 = CreateNoteRequest.CreateNoteRequest "Note 3" "Content 3" ["work"]
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  result = searchByTagHandler ctx "work"
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      -- Should find 2 notes with "work" tag
+      let
+        hasNote1 = Text.contains "Note 1" body
+        hasNote3 = Text.contains "Note 3" body
+        lacksNote2 = not (Text.contains "Note 2" body)
+      in
+        if hasNote1 && hasNote3 && lacksNote2 then
+          TestResult.Pass "Search by tag returns correct results"
+        else
+          TestResult.Fail "Search by tag" "Incorrect search results"
+    _ ->
+      TestResult.Fail "Search by tag" "Expected 200 status code"
+
+-- Test: Search by tag with no results
+test.searchByTagNoResults : '{IO} TestResult
+test.searchByTagNoResults = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Note" "Content" ["tag1"]
+
+  _ = createNoteHandler ctx req
+
+  result = searchByTagHandler ctx "nonexistent-tag"
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if body == "[]" then
+        TestResult.Pass "Search by non-existent tag returns empty array"
+      else
+        TestResult.Fail "Search by tag no results" "Expected empty array"
+    _ ->
+      TestResult.Fail "Search by tag no results" "Expected 200 status code"
+
+-- Test: Search by text in title
+test.searchByTextInTitle : '{IO} TestResult
+test.searchByTextInTitle = do
+  ctx = createTestContext()
+
+  req1 = CreateNoteRequest.CreateNoteRequest "Meeting notes" "Discuss project" []
+  req2 = CreateNoteRequest.CreateNoteRequest "Shopping list" "Buy groceries" []
+  req3 = CreateNoteRequest.CreateNoteRequest "Meeting agenda" "Plan meeting" []
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  result = searchByTextHandler ctx "Meeting"
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      let
+        hasNote1 = Text.contains "Meeting notes" body
+        hasNote3 = Text.contains "Meeting agenda" body
+        lacksNote2 = not (Text.contains "Shopping list" body)
+      in
+        if hasNote1 && hasNote3 && lacksNote2 then
+          TestResult.Pass "Search by text in title returns correct results"
+        else
+          TestResult.Fail "Search by text in title" "Incorrect search results"
+    _ ->
+      TestResult.Fail "Search by text in title" "Expected 200 status code"
+
+-- Test: Search by text in content
+test.searchByTextInContent : '{IO} TestResult
+test.searchByTextInContent = do
+  ctx = createTestContext()
+
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Important project details" []
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Random thoughts" []
+  req3 = CreateNoteRequest.CreateNoteRequest "Note 3" "Another project idea" []
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  result = searchByTextHandler ctx "project"
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      let
+        hasNote1 = Text.contains "Note 1" body
+        hasNote3 = Text.contains "Note 3" body
+        lacksNote2 = not (Text.contains "Note 2" body)
+      in
+        if hasNote1 && hasNote3 && lacksNote2 then
+          TestResult.Pass "Search by text in content returns correct results"
+        else
+          TestResult.Fail "Search by text in content" "Incorrect search results"
+    _ ->
+      TestResult.Fail "Search by text in content" "Expected 200 status code"
+
+-- Test: Get all tags
+test.getAllTags : '{IO} TestResult
+test.getAllTags = do
+  ctx = createTestContext()
+
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Content" ["work", "urgent"]
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Content" ["personal"]
+  req3 = CreateNoteRequest.CreateNoteRequest "Note 3" "Content" ["work", "personal"]
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  result = getAllTagsHandler ctx
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      -- Should contain all unique tags: work, urgent, personal
+      let
+        hasWork = Text.contains "work" body
+        hasUrgent = Text.contains "urgent" body
+        hasPersonal = Text.contains "personal" body
+      in
+        if hasWork && hasUrgent && hasPersonal then
+          TestResult.Pass "Get all tags returns all unique tags"
+        else
+          TestResult.Fail "Get all tags" "Missing expected tags"
+    _ ->
+      TestResult.Fail "Get all tags" "Expected 200 status code"
+
+-- Test: Get stats for empty storage
+test.getStatsEmpty : '{IO} TestResult
+test.getStatsEmpty = do
+  ctx = createTestContext()
+  result = getStatsHandler ctx
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if Text.contains "\"totalNotes\":0" body && Text.contains "\"totalTags\":0" body then
+        TestResult.Pass "Get stats for empty storage returns zero counts"
+      else
+        TestResult.Fail "Get stats empty" "Incorrect stats"
+    _ ->
+      TestResult.Fail "Get stats empty" "Expected 200 status code"
+
+-- Test: Get stats with data
+test.getStatsWithData : '{IO} TestResult
+test.getStatsWithData = do
+  ctx = createTestContext()
+
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Content" ["tag1"]
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Content" ["tag2"]
+  req3 = CreateNoteRequest.CreateNoteRequest "Note 3" "Content" ["tag1", "tag3"]
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  result = getStatsHandler ctx
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if Text.contains "\"totalNotes\":3" body && Text.contains "\"totalTags\":3" body then
+        TestResult.Pass "Get stats with data returns correct counts"
+      else
+        TestResult.Fail "Get stats with data" "Incorrect stats"
+    _ ->
+      TestResult.Fail "Get stats with data" "Expected 200 status code"
+
+-- Test: Storage isolation between contexts
+test.storageIsolation : '{IO} TestResult
+test.storageIsolation = do
+  ctx1 = createTestContext()
+  ctx2 = createTestContext()
+
+  req = CreateNoteRequest.CreateNoteRequest "Note" "Content" []
+  _ = createNoteHandler ctx1 req
+
+  storage1 = Ref.read ctx1.storage
+  storage2 = Ref.read ctx2.storage
+
+  count1 = Storage.count storage1
+  count2 = Storage.count storage2
+
+  if count1 == 1 && count2 == 0 then
+    TestResult.Pass "Storage is properly isolated between contexts"
+  else
+    TestResult.Fail "Storage isolation" "Storage not isolated"
+
+-- Test: Timestamp increments on updates
+test.timestampIncrement : '{IO} TestResult
+test.timestampIncrement = do
+  ctx = createTestContext()
+  createReq = CreateNoteRequest.CreateNoteRequest "Note" "Content" []
+
+  createResult = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  -- Wait and update
+  updateReq = UpdateNoteRequest.UpdateNoteRequest (Some "Updated") None None
+  updateResult = updateNoteHandler ctx noteId updateReq
+
+  -- Get the note to check timestamps
+  storage = Ref.read ctx.storage
+  noteIdObj = NoteId.generate noteId
+
+  match Storage.get storage noteIdObj with
+    Some note ->
+      if note.updatedAt > note.createdAt then
+        TestResult.Pass "Timestamp increments on update"
+      else
+        TestResult.Fail "Timestamp increment" "updatedAt should be greater than createdAt"
+    None ->
+      TestResult.Fail "Timestamp increment" "Note not found"
+
+-- Run all tests
+runAllTests : '{IO} [TestResult]
+runAllTests = do
+  printLine "Running comprehensive API tests..."
+  printLine ""
+
+  let
+    tests = [
+      test.createNote,
+      test.createMultipleNotes,
+      test.getNoteExists,
+      test.getNoteNotFound,
+      test.listNotesEmpty,
+      test.listNotesWithContent,
+      test.updateNoteTitle,
+      test.updateNoteContent,
+      test.updateNoteTags,
+      test.updateNonExistentNote,
+      test.deleteNote,
+      test.deleteNonExistentNote,
+      test.searchByTag,
+      test.searchByTagNoResults,
+      test.searchByTextInTitle,
+      test.searchByTextInContent,
+      test.getAllTags,
+      test.getStatsEmpty,
+      test.getStatsWithData,
+      test.storageIsolation,
+      test.timestampIncrement
+    ]
+
+    results = List.map (test -> !test) tests
+  in
+    results
+
+-- Print test results
+printTestResults : [TestResult] -> '{IO} ()
+printTestResults results = do
+  let
+    passed = List.filter (r -> match r with
+      TestResult.Pass _ -> true
+      _ -> false) results
+
+    failed = List.filter (r -> match r with
+      TestResult.Fail _ _ -> true
+      _ -> false) results
+
+    passCount = List.size passed
+    failCount = List.size failed
+    totalCount = List.size results
+  in
+    printLine ""
+    printLine "Test Results:"
+    printLine ("  Total:  " ++ Nat.toText totalCount)
+    printLine ("  Passed: " ++ Nat.toText passCount)
+    printLine ("  Failed: " ++ Nat.toText failCount)
+    printLine ""
+
+    if failCount > 0 then
+      printLine "Failed tests:"
+      List.foreach failed (result ->
+        match result with
+          TestResult.Fail name msg ->
+            printLine ("  ✗ " ++ name ++ ": " ++ msg)
+          _ -> ())
+      printLine ""
+    else
+      printLine "All tests passed! ✓"
+      ()
+
+-- Main test runner
+test.run : '{IO} ()
+test.run = do
+  results = runAllTests()
+  printTestResults results
+  ()

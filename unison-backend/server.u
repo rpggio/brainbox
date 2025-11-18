@@ -1,0 +1,237 @@
+-- HTTP Server and Routing
+-- Server implementation for the notes API
+
+use .notes CreateNoteRequest UpdateNoteRequest
+use .handlers HandlerContext ApiResponse
+use .storage Storage
+
+-- HTTP Method enum
+unique type HttpMethod
+  = GET
+  | POST
+  | PUT
+  | DELETE
+  | PATCH
+  | OPTIONS
+
+-- HTTP Request
+unique type HttpRequest =
+  { method : HttpMethod
+  , path : Text
+  , headers : Map Text Text
+  , body : Text
+  }
+
+-- HTTP Response
+unique type HttpResponse =
+  { statusCode : Nat
+  , headers : Map Text Text
+  , body : Text
+  }
+
+-- Route pattern for matching
+unique type Route
+  = Exact HttpMethod Text                    -- Exact path match
+  | Prefix HttpMethod Text                   -- Path prefix match
+  | Param HttpMethod Text Text               -- Path with parameter (pattern, paramName)
+
+-- Route handler type
+type RouteHandler = HttpRequest -> HandlerContext -> '{IO} HttpResponse
+
+-- Parse HTTP method from text
+parseHttpMethod : Text -> Optional HttpMethod
+parseHttpMethod text =
+  match text with
+    "GET" -> Some HttpMethod.GET
+    "POST" -> Some HttpMethod.POST
+    "PUT" -> Some HttpMethod.PUT
+    "DELETE" -> Some HttpMethod.DELETE
+    "PATCH" -> Some HttpMethod.PATCH
+    "OPTIONS" -> Some HttpMethod.OPTIONS
+    _ -> None
+
+-- Extract parameter from path
+extractPathParam : Text -> Text -> Optional Text
+extractPathParam pattern path =
+  -- Simplified implementation
+  -- In real implementation, would parse pattern and extract param
+  let
+    patternParts = Text.split "/" pattern
+    pathParts = Text.split "/" path
+  in
+    if List.size patternParts == List.size pathParts then
+      -- Find the parameter position
+      -- For now, return last part of path
+      List.last pathParts
+    else
+      None
+
+-- Router state
+unique type Router =
+  { routes : [(Route, RouteHandler)]
+  , notFoundHandler : RouteHandler
+  }
+
+-- Create empty router
+Router.empty : Router
+Router.empty =
+  let
+    defaultNotFound = req ctx ->
+      HttpResponse.HttpResponse 404 Map.empty "{\"error\":\"not_found\",\"message\":\"Endpoint not found\"}"
+  in
+    Router.Router [] defaultNotFound
+
+-- Add route to router
+Router.addRoute : Router -> Route -> RouteHandler -> Router
+Router.addRoute router route handler =
+  match router with
+    Router.Router routes notFound ->
+      Router.Router (routes ++ [(route, handler)]) notFound
+
+-- Match request to route
+Router.matchRoute : Router -> HttpRequest -> Optional RouteHandler
+Router.matchRoute router request =
+  match router with
+    Router.Router routes _ ->
+      let
+        matchesRoute : (Route, RouteHandler) -> Boolean
+        matchesRoute pair =
+          match pair with
+            (route, _) ->
+              match route with
+                Route.Exact method path ->
+                  request.method == method && request.path == path
+                Route.Prefix method prefix ->
+                  request.method == method && Text.startsWith prefix request.path
+                Route.Param method pattern _ ->
+                  request.method == method &&
+                  (match extractPathParam pattern request.path with
+                    Some _ -> true
+                    None -> false)
+
+        matchedRoute = List.find matchesRoute routes
+      in
+        match matchedRoute with
+          Some (_, handler) -> Some handler
+          None -> None
+
+-- Handle HTTP request
+Router.handle : Router -> HttpRequest -> HandlerContext -> '{IO} HttpResponse
+Router.handle router request ctx =
+  match Router.matchRoute router request with
+    Some handler -> handler request ctx
+    None ->
+      match router with
+        Router.Router _ notFoundHandler -> notFoundHandler request ctx
+
+-- Convert ApiResponse to HttpResponse
+apiResponseToHttp : ApiResponse -> HttpResponse
+apiResponseToHttp apiResponse =
+  let
+    jsonHeaders = Map.fromList [("Content-Type", "application/json")]
+  in
+    match apiResponse with
+      ApiResponse.Success status body ->
+        HttpResponse.HttpResponse status jsonHeaders body
+      ApiResponse.Error status body ->
+        HttpResponse.HttpResponse status jsonHeaders body
+
+-- Create the main application router
+createAppRouter : Router
+createAppRouter =
+  let
+    -- POST /notes - Create note
+    createNoteRoute = Route.Exact HttpMethod.POST "/notes"
+    createNoteRouteHandler = req ctx ->
+      -- Parse request body to CreateNoteRequest (simplified)
+      -- In real implementation, would use JSON parser
+      apiResponse = createNoteHandler ctx (CreateNoteRequest.CreateNoteRequest "New Note" "" [])
+      apiResponseToHttp (!apiResponse)
+
+    -- GET /notes - List all notes
+    listNotesRoute = Route.Exact HttpMethod.GET "/notes"
+    listNotesRouteHandler = req ctx ->
+      apiResponse = listNotesHandler ctx
+      apiResponseToHttp (!apiResponse)
+
+    -- GET /notes/:id - Get note by ID
+    getNoteRoute = Route.Param HttpMethod.GET "/notes/:id" "id"
+    getNoteRouteHandler = req ctx ->
+      match extractPathParam "/notes/:id" req.path with
+        Some noteId ->
+          apiResponse = getNoteHandler ctx noteId
+          apiResponseToHttp (!apiResponse)
+        None ->
+          HttpResponse.HttpResponse 400 Map.empty "{\"error\":\"bad_request\"}"
+
+    -- PUT /notes/:id - Update note
+    updateNoteRoute = Route.Param HttpMethod.PUT "/notes/:id" "id"
+    updateNoteRouteHandler = req ctx ->
+      match extractPathParam "/notes/:id" req.path with
+        Some noteId ->
+          -- Parse UpdateNoteRequest from body (simplified)
+          updateReq = UpdateNoteRequest.UpdateNoteRequest None None None
+          apiResponse = updateNoteHandler ctx noteId updateReq
+          apiResponseToHttp (!apiResponse)
+        None ->
+          HttpResponse.HttpResponse 400 Map.empty "{\"error\":\"bad_request\"}"
+
+    -- DELETE /notes/:id - Delete note
+    deleteNoteRoute = Route.Param HttpMethod.DELETE "/notes/:id" "id"
+    deleteNoteRouteHandler = req ctx ->
+      match extractPathParam "/notes/:id" req.path with
+        Some noteId ->
+          apiResponse = deleteNoteHandler ctx noteId
+          apiResponseToHttp (!apiResponse)
+        None ->
+          HttpResponse.HttpResponse 400 Map.empty "{\"error\":\"bad_request\"}"
+
+    -- GET /tags - Get all tags
+    tagsRoute = Route.Exact HttpMethod.GET "/tags"
+    tagsRouteHandler = req ctx ->
+      apiResponse = getAllTagsHandler ctx
+      apiResponseToHttp (!apiResponse)
+
+    -- GET /stats - Get statistics
+    statsRoute = Route.Exact HttpMethod.GET "/stats"
+    statsRouteHandler = req ctx ->
+      apiResponse = getStatsHandler ctx
+      apiResponseToHttp (!apiResponse)
+  in
+    Router.empty
+      |> Router.addRoute createNoteRoute createNoteRouteHandler
+      |> Router.addRoute listNotesRoute listNotesRouteHandler
+      |> Router.addRoute getNoteRoute getNoteRouteHandler
+      |> Router.addRoute updateNoteRoute updateNoteRouteHandler
+      |> Router.addRoute deleteNoteRoute deleteNoteRouteHandler
+      |> Router.addRoute tagsRoute tagsRouteHandler
+      |> Router.addRoute statsRoute statsRouteHandler
+
+-- Start the server (conceptual - actual HTTP server would use IO capabilities)
+startServer : Nat -> '{IO} ()
+startServer port = do
+  storage = Ref.new Storage.empty
+
+  let
+    ctx = HandlerContext.HandlerContext
+      storage
+      (do Clock.timestamp)
+      (do Guid.generate)
+
+    router = createAppRouter
+  in
+    printLine ("Server starting on port " ++ Nat.toText port)
+    printLine "Available endpoints:"
+    printLine "  POST   /notes          - Create a new note"
+    printLine "  GET    /notes          - List all notes"
+    printLine "  GET    /notes/:id      - Get a specific note"
+    printLine "  PUT    /notes/:id      - Update a note"
+    printLine "  DELETE /notes/:id      - Delete a note"
+    printLine "  GET    /tags           - Get all tags"
+    printLine "  GET    /stats          - Get statistics"
+    printLine "  GET    /notes/search/tag/:tag     - Search by tag"
+    printLine "  GET    /notes/search/text/:query  - Search by text"
+    printLine ""
+    printLine "Server ready!"
+    -- In real implementation, would start HTTP server loop here
+    ()

@@ -1,0 +1,490 @@
+-- Edge Case Tests
+-- Tests for boundary conditions, special inputs, and error scenarios
+
+use .notes Note NoteId CreateNoteRequest UpdateNoteRequest
+use .storage Storage
+use .handlers HandlerContext ApiResponse
+use .tests TestResult assert
+
+-- Test: Empty title
+test.edge.emptyTitle : '{IO} TestResult
+test.edge.emptyTitle = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "" "Content with empty title" []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Empty title is handled"
+    _ ->
+      TestResult.Fail "Empty title" "Failed to create note with empty title"
+
+-- Test: Empty content
+test.edge.emptyContent : '{IO} TestResult
+test.edge.emptyContent = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Title" "" []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Empty content is handled"
+    _ ->
+      TestResult.Fail "Empty content" "Failed to create note with empty content"
+
+-- Test: Empty tags array
+test.edge.emptyTags : '{IO} TestResult
+test.edge.emptyTags = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Title" "Content" []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Empty tags array is handled"
+    _ ->
+      TestResult.Fail "Empty tags" "Failed to create note with empty tags"
+
+-- Test: Very long title
+test.edge.longTitle : '{IO} TestResult
+test.edge.longTitle = do
+  ctx = createTestContext()
+  longTitle = Text.repeat 1000 "Long title "
+  req = CreateNoteRequest.CreateNoteRequest longTitle "Content" []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 body ->
+      if Text.contains "Long title" body then
+        TestResult.Pass "Very long title is handled"
+      else
+        TestResult.Fail "Long title" "Title not preserved"
+    _ ->
+      TestResult.Fail "Long title" "Failed to create note with long title"
+
+-- Test: Very long content
+test.edge.longContent : '{IO} TestResult
+test.edge.longContent = do
+  ctx = createTestContext()
+  longContent = Text.repeat 5000 "This is a very long content string. "
+  req = CreateNoteRequest.CreateNoteRequest "Title" longContent []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Very long content is handled"
+    _ ->
+      TestResult.Fail "Long content" "Failed to create note with long content"
+
+-- Test: Many tags
+test.edge.manyTags : '{IO} TestResult
+test.edge.manyTags = do
+  ctx = createTestContext()
+  let
+    manyTags = List.map (n -> "tag" ++ Nat.toText n) (List.range 1 100)
+  req = CreateNoteRequest.CreateNoteRequest "Title" "Content" manyTags
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 body ->
+      if Text.contains "tag1" body && Text.contains "tag100" body then
+        TestResult.Pass "Many tags are handled"
+      else
+        TestResult.Fail "Many tags" "Tags not all preserved"
+    _ ->
+      TestResult.Fail "Many tags" "Failed to create note with many tags"
+
+-- Test: Special characters in title
+test.edge.specialCharactersTitle : '{IO} TestResult
+test.edge.specialCharactersTitle = do
+  ctx = createTestContext()
+  specialTitle = "Title with \"quotes\", 'apostrophes', and \n newlines \t tabs"
+  req = CreateNoteRequest.CreateNoteRequest specialTitle "Content" []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 body ->
+      -- Should properly escape JSON
+      if Text.contains "\\\"" body || Text.contains "\\n" body then
+        TestResult.Pass "Special characters in title are escaped"
+      else
+        TestResult.Fail "Special characters title" "Characters not properly escaped"
+    _ ->
+      TestResult.Fail "Special characters title" "Failed to create note"
+
+-- Test: Special characters in content
+test.edge.specialCharactersContent : '{IO} TestResult
+test.edge.specialCharactersContent = do
+  ctx = createTestContext()
+  specialContent = "Content with <html>, {json}, and \"quotes\""
+  req = CreateNoteRequest.CreateNoteRequest "Title" specialContent []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Special characters in content are handled"
+    _ ->
+      TestResult.Fail "Special characters content" "Failed to create note"
+
+-- Test: Unicode in title and content
+test.edge.unicodeContent : '{IO} TestResult
+test.edge.unicodeContent = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest
+    "Заголовок 标题 عنوان"
+    "Content with émojis: 🎉 🚀 ✨ and unicode: café, naïve, 北京"
+    ["日本語", "العربية", "Русский"]
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 body ->
+      TestResult.Pass "Unicode content is handled"
+    _ ->
+      TestResult.Fail "Unicode content" "Failed to create note with unicode"
+
+-- Test: Duplicate tags
+test.edge.duplicateTags : '{IO} TestResult
+test.edge.duplicateTags = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest
+    "Title"
+    "Content"
+    ["tag1", "tag2", "tag1", "tag2", "tag1"]
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      -- Note: Implementation may or may not deduplicate
+      TestResult.Pass "Duplicate tags are handled"
+    _ ->
+      TestResult.Fail "Duplicate tags" "Failed to create note"
+
+-- Test: Update with all None values
+test.edge.updateAllNone : '{IO} TestResult
+test.edge.updateAllNone = do
+  ctx = createTestContext()
+  createReq = CreateNoteRequest.CreateNoteRequest "Original" "Content" ["tag"]
+
+  _ = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  updateReq = UpdateNoteRequest.UpdateNoteRequest None None None
+  result = updateNoteHandler ctx noteId updateReq
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      -- Should return original values unchanged
+      if Text.contains "Original" body && Text.contains "Content" body then
+        TestResult.Pass "Update with all None preserves original"
+      else
+        TestResult.Fail "Update all None" "Values changed unexpectedly"
+    _ ->
+      TestResult.Fail "Update all None" "Update failed"
+
+-- Test: Search with special characters
+test.edge.searchSpecialCharacters : '{IO} TestResult
+test.edge.searchSpecialCharacters = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest
+    "C++ Programming"
+    "Learn about std::vector and map<K,V>"
+    []
+
+  _ = createNoteHandler ctx req
+
+  result = searchByTextHandler ctx "C++"
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if Text.contains "C++" body then
+        TestResult.Pass "Search with special characters works"
+      else
+        TestResult.Fail "Search special chars" "Result not found"
+    _ ->
+      TestResult.Fail "Search special chars" "Search failed"
+
+-- Test: Search case sensitivity
+test.edge.searchCaseSensitivity : '{IO} TestResult
+test.edge.searchCaseSensitivity = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Important Note" "CONTENT" []
+
+  _ = createNoteHandler ctx req
+
+  -- Search with different case
+  result = searchByTextHandler ctx "important"
+
+  match !result with
+    ApiResponse.Success 200 _ ->
+      -- Implementation may or may not be case-sensitive
+      TestResult.Pass "Search case sensitivity is handled"
+    _ ->
+      TestResult.Fail "Search case sensitivity" "Search failed"
+
+-- Test: Empty search query
+test.edge.emptySearchQuery : '{IO} TestResult
+test.edge.emptySearchQuery = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Note" "Content" []
+
+  _ = createNoteHandler ctx req
+
+  result = searchByTextHandler ctx ""
+
+  match !result with
+    ApiResponse.Success 200 _ ->
+      TestResult.Pass "Empty search query is handled"
+    _ ->
+      TestResult.Fail "Empty search" "Search failed"
+
+-- Test: Tag search with special characters
+test.edge.tagSearchSpecialChars : '{IO} TestResult
+test.edge.tagSearchSpecialChars = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Note" "Content" ["C++", "tag-with-dash", "tag.with.dot"]
+
+  _ = createNoteHandler ctx req
+
+  result = searchByTagHandler ctx "C++"
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if Text.contains "Note" body then
+        TestResult.Pass "Tag search with special chars works"
+      else
+        TestResult.Fail "Tag search special chars" "Result not found"
+    _ ->
+      TestResult.Fail "Tag search special chars" "Search failed"
+
+-- Test: Concurrent updates simulation
+test.edge.rapidUpdates : '{IO} TestResult
+test.edge.rapidUpdates = do
+  ctx = createTestContext()
+  createReq = CreateNoteRequest.CreateNoteRequest "Note" "Content" []
+
+  _ = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  -- Perform multiple rapid updates
+  let
+    doUpdates : Nat -> '{IO} ()
+    doUpdates n =
+      if n == 0 then ()
+      else
+        updateReq = UpdateNoteRequest.UpdateNoteRequest
+          (Some ("Title " ++ Nat.toText n))
+          None
+          None
+        _ = updateNoteHandler ctx noteId updateReq
+        doUpdates (n - 1)
+  in
+    doUpdates 10
+
+  -- Get final state
+  result = getNoteHandler ctx noteId
+
+  match !result with
+    ApiResponse.Success 200 body ->
+      if Text.contains "Title" body then
+        TestResult.Pass "Rapid updates are handled"
+      else
+        TestResult.Fail "Rapid updates" "Final state incorrect"
+    _ ->
+      TestResult.Fail "Rapid updates" "Get failed"
+
+-- Test: Large number of notes
+test.edge.manyNotes : '{IO} TestResult
+test.edge.manyNotes = do
+  ctx = createTestContext()
+
+  -- Create 1000 notes
+  let
+    createMany : Nat -> '{IO} ()
+    createMany n =
+      if n == 0 then ()
+      else
+        req = CreateNoteRequest.CreateNoteRequest
+          ("Note " ++ Nat.toText n)
+          "Content"
+          []
+        _ = createNoteHandler ctx req
+        createMany (n - 1)
+  in
+    createMany 1000
+
+  -- Verify count
+  storage = Ref.read ctx.storage
+  count = Storage.count storage
+
+  if count == 1000 then
+    TestResult.Pass "Large number of notes handled correctly"
+  else
+    TestResult.Fail "Many notes" ("Expected 1000 notes, got " ++ Nat.toText count)
+
+-- Test: Delete then recreate same ID
+test.edge.deleteAndRecreate : '{IO} TestResult
+test.edge.deleteAndRecreate = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Original" "Content" []
+
+  _ = createNoteHandler ctx req
+  noteId = "test-note-0"
+
+  -- Delete
+  _ = deleteNoteHandler ctx noteId
+
+  -- Try to recreate with same conceptual ID (new ID will be generated)
+  _ = createNoteHandler ctx req
+
+  storage = Ref.read ctx.storage
+  count = Storage.count storage
+
+  if count == 1 then
+    TestResult.Pass "Delete and recreate works correctly"
+  else
+    TestResult.Fail "Delete and recreate" "Incorrect note count"
+
+-- Test: Multiple deletes of same ID
+test.edge.multipleDeletes : '{IO} TestResult
+test.edge.multipleDeletes = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Note" "Content" []
+
+  _ = createNoteHandler ctx req
+  noteId = "test-note-0"
+
+  -- First delete should succeed
+  result1 = deleteNoteHandler ctx noteId
+  match !result1 with
+    ApiResponse.Error _ _ ->
+      return TestResult.Fail "Multiple deletes - first" "First delete failed"
+    _ -> ()
+
+  -- Second delete should fail with 404
+  result2 = deleteNoteHandler ctx noteId
+  match !result2 with
+    ApiResponse.Error 404 _ ->
+      TestResult.Pass "Multiple deletes handled correctly"
+    _ ->
+      TestResult.Fail "Multiple deletes - second" "Expected 404 on second delete"
+
+-- Test: Whitespace-only title
+test.edge.whitespaceTitle : '{IO} TestResult
+test.edge.whitespaceTitle = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "   \n\t   " "Content" []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Whitespace-only title handled"
+    _ ->
+      TestResult.Fail "Whitespace title" "Failed to create note"
+
+-- Test: Whitespace-only content
+test.edge.whitespaceContent : '{IO} TestResult
+test.edge.whitespaceContent = do
+  ctx = createTestContext()
+  req = CreateNoteRequest.CreateNoteRequest "Title" "   \n\t   " []
+
+  result = createNoteHandler ctx req
+
+  match !result with
+    ApiResponse.Success 201 _ ->
+      TestResult.Pass "Whitespace-only content handled"
+    _ ->
+      TestResult.Fail "Whitespace content" "Failed to create note"
+
+-- Run all edge case tests
+runEdgeCaseTests : '{IO} [TestResult]
+runEdgeCaseTests = do
+  printLine "Running edge case tests..."
+  printLine ""
+
+  let
+    tests = [
+      test.edge.emptyTitle,
+      test.edge.emptyContent,
+      test.edge.emptyTags,
+      test.edge.longTitle,
+      test.edge.longContent,
+      test.edge.manyTags,
+      test.edge.specialCharactersTitle,
+      test.edge.specialCharactersContent,
+      test.edge.unicodeContent,
+      test.edge.duplicateTags,
+      test.edge.updateAllNone,
+      test.edge.searchSpecialCharacters,
+      test.edge.searchCaseSensitivity,
+      test.edge.emptySearchQuery,
+      test.edge.tagSearchSpecialChars,
+      test.edge.rapidUpdates,
+      test.edge.manyNotes,
+      test.edge.deleteAndRecreate,
+      test.edge.multipleDeletes,
+      test.edge.whitespaceTitle,
+      test.edge.whitespaceContent
+    ]
+
+    results = List.map (test -> !test) tests
+  in
+    results
+
+-- Main edge case test runner
+edgeCase.run : '{IO} ()
+edgeCase.run = do
+  results = runEdgeCaseTests()
+  printTestResults results
+  ()
+
+-- Run all test suites
+runAllTestSuites : '{IO} ()
+runAllTestSuites = do
+  printLine "═══════════════════════════════════════════════"
+  printLine "  Unison Notes API - Comprehensive Test Suite"
+  printLine "═══════════════════════════════════════════════"
+  printLine ""
+
+  -- Run unit tests
+  unitResults = runAllTests()
+
+  -- Run integration tests
+  integrationResults = runIntegrationTests()
+
+  -- Run edge case tests
+  edgeResults = runEdgeCaseTests()
+
+  -- Combine all results
+  let
+    allResults = unitResults ++ integrationResults ++ edgeResults
+    totalPassed = List.size (List.filter (r -> match r with TestResult.Pass _ -> true; _ -> false) allResults)
+    totalFailed = List.size (List.filter (r -> match r with TestResult.Fail _ _ -> true; _ -> false) allResults)
+    totalTests = List.size allResults
+  in
+    printLine ""
+    printLine "═══════════════════════════════════════════════"
+    printLine "  Final Test Summary"
+    printLine "═══════════════════════════════════════════════"
+    printLine ("  Total Tests:  " ++ Nat.toText totalTests)
+    printLine ("  Passed:       " ++ Nat.toText totalPassed ++ " (" ++ Nat.toText (totalPassed * 100 / totalTests) ++ "%)")
+    printLine ("  Failed:       " ++ Nat.toText totalFailed)
+    printLine "═══════════════════════════════════════════════"
+    printLine ""
+
+    if totalFailed == 0 then
+      printLine "🎉 All tests passed! The API is working correctly."
+    else
+      printLine "⚠️  Some tests failed. Please review the failures above."
+
+    ()

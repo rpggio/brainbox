@@ -1,0 +1,88 @@
+-- Storage Layer
+-- In-memory storage implementation for notes
+-- In a production system, this would be backed by a database
+
+use .notes Note NoteId CreateNoteRequest UpdateNoteRequest
+
+unique type Storage = Storage (Map NoteId Note)
+
+-- Initialize empty storage
+Storage.empty : Storage
+Storage.empty = Storage Map.empty
+
+-- Create a new note in storage
+Storage.create : Storage -> Note -> Storage
+Storage.create storage note =
+  match storage with
+    Storage.Storage notes ->
+      Storage.Storage (Map.insert note.id note notes)
+
+-- Get a note by ID
+Storage.get : Storage -> NoteId -> Optional Note
+Storage.get storage id =
+  match storage with
+    Storage.Storage notes -> Map.lookup id notes
+
+-- Update an existing note
+Storage.update : Storage -> NoteId -> Note -> Optional Storage
+Storage.update storage id note =
+  match storage with
+    Storage.Storage notes ->
+      if Map.contains id notes then
+        Some (Storage.Storage (Map.insert id note notes))
+      else
+        None
+
+-- Delete a note by ID
+Storage.delete : Storage -> NoteId -> Optional Storage
+Storage.delete storage id =
+  match storage with
+    Storage.Storage notes ->
+      if Map.contains id notes then
+        Some (Storage.Storage (Map.delete id notes))
+      else
+        None
+
+-- List all notes
+Storage.list : Storage -> [Note]
+Storage.list storage =
+  match storage with
+    Storage.Storage notes -> Map.values notes
+
+-- Search notes by tag
+Storage.searchByTag : Storage -> Text -> [Note]
+Storage.searchByTag storage tag =
+  let
+    matchesTag : Note -> Boolean
+    matchesTag note = List.contains tag note.tags
+  in
+    List.filter matchesTag (Storage.list storage)
+
+-- Search notes by text (in title or content)
+Storage.searchByText : Storage -> Text -> [Note]
+Storage.searchByText storage searchText =
+  let
+    containsText : Note -> Boolean
+    containsText note =
+      Text.contains searchText note.title || Text.contains searchText note.content
+  in
+    List.filter containsText (Storage.list storage)
+
+-- Count total notes
+Storage.count : Storage -> Nat
+Storage.count storage =
+  match storage with
+    Storage.Storage notes -> Map.size notes
+
+-- Check if storage is empty
+Storage.isEmpty : Storage -> Boolean
+Storage.isEmpty storage = Storage.count storage == 0
+
+-- Get all tags used across all notes
+Storage.getAllTags : Storage -> [Text]
+Storage.getAllTags storage =
+  let
+    notes = Storage.list storage
+    allTags = List.flatMap (note -> note.tags) notes
+  in
+    List.distinct allTags
