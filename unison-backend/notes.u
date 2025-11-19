@@ -1,0 +1,79 @@
+-- Notes Data Model
+-- This file defines the core data structures for the note-taking application
+
+unique type NoteId = NoteId Text
+
+unique type Note =
+  { id : NoteId
+  , title : Text
+  , content : Text
+  , tags : [Text]
+  , createdAt : Nat
+  , updatedAt : Nat
+  }
+
+unique type CreateNoteRequest =
+  { title : Text
+  , content : Text
+  , tags : [Text]
+  }
+
+unique type UpdateNoteRequest =
+  { title : Optional Text
+  , content : Optional Text
+  , tags : Optional [Text]
+  }
+
+unique type NoteResponse =
+  { id : Text
+  , title : Text
+  , content : Text
+  , tags : [Text]
+  , createdAt : Nat
+  , updatedAt : Nat
+  }
+
+unique type ErrorResponse =
+  { error : Text
+  , message : Text
+  }
+
+-- Convert Note to NoteResponse
+Note.toResponse : Note -> NoteResponse
+Note.toResponse note =
+  match note with
+    Note.Note id title content tags createdAt updatedAt ->
+      match id with
+        NoteId.NoteId idText ->
+          NoteResponse.NoteResponse idText title content tags createdAt updatedAt
+
+-- Create a new Note from CreateNoteRequest
+Note.fromRequest : NoteId -> CreateNoteRequest -> Nat -> Note
+Note.fromRequest id request timestamp =
+  match request with
+    CreateNoteRequest.CreateNoteRequest title content tags ->
+      Note.Note id title content tags timestamp timestamp
+
+-- Update a Note with UpdateNoteRequest
+Note.update : Note -> UpdateNoteRequest -> Nat -> Note
+Note.update note request timestamp =
+  match note with
+    Note.Note id currentTitle currentContent currentTags createdAt _ ->
+      match request with
+        UpdateNoteRequest.UpdateNoteRequest maybeTitle maybeContent maybeTags ->
+          let
+            newTitle = Optional.getOrElse currentTitle maybeTitle
+            newContent = Optional.getOrElse currentContent maybeContent
+            newTags = Optional.getOrElse currentTags maybeTags
+          in
+            Note.Note id newTitle newContent newTags createdAt timestamp
+
+-- Generate a new NoteId from text
+NoteId.generate : Text -> NoteId
+NoteId.generate text = NoteId.NoteId text
+
+-- Extract text from NoteId
+NoteId.toText : NoteId -> Text
+NoteId.toText id =
+  match id with
+    NoteId.NoteId text -> text

@@ -1,0 +1,25 @@
+# Unison codebase directory
+.unison/
+.unison-cache/
+
+# Temporary files
+*.tmp
+*.bak
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Log files
+*.log
+
+# UCM history
+.ucm/

@@ -1,0 +1,167 @@
+-- API Handlers
+-- HTTP request handlers for the notes API
+
+use .notes Note NoteId CreateNoteRequest UpdateNoteRequest NoteResponse ErrorResponse
+use .storage Storage
+
+-- Handler context with storage and timestamp generator
+unique type HandlerContext =
+  { storage : Ref Storage
+  , getTimestamp : '{IO} Nat
+  , generateId : '{IO} Text
+  }
+
+-- API Response types
+unique type ApiResponse
+  = Success Nat Text  -- status code and JSON body
+  | Error Nat Text    -- status code and error JSON
+
+-- Helper to create JSON error response
+errorJson : Text -> Text -> Text
+errorJson errorType message =
+  "{\"error\":\"" ++ errorType ++ "\",\"message\":\"" ++ message ++ "\"}"
+
+-- Helper to encode a single note to JSON
+noteToJson : NoteResponse -> Text
+noteToJson response =
+  match response with
+    NoteResponse.NoteResponse id title content tags createdAt updatedAt ->
+      let
+        tagsJson = "[" ++ Text.join "," (List.map (t -> "\"" ++ t ++ "\"") tags) ++ "]"
+      in
+        "{\"id\":\"" ++ id ++ "\"" ++
+        ",\"title\":\"" ++ escapeJson title ++ "\"" ++
+        ",\"content\":\"" ++ escapeJson content ++ "\"" ++
+        ",\"tags\":" ++ tagsJson ++
+        ",\"createdAt\":" ++ Nat.toText createdAt ++
+        ",\"updatedAt\":" ++ Nat.toText updatedAt ++ "}"
+
+-- Helper to escape JSON strings (simplified)
+escapeJson : Text -> Text
+escapeJson text =
+  text
+    |> Text.replace "\\" "\\\\"
+    |> Text.replace "\"" "\\\""
+    |> Text.replace "\n" "\\n"
+    |> Text.replace "\r" "\\r"
+    |> Text.replace "\t" "\\t"
+
+-- Encode list of notes to JSON array
+notesToJson : [NoteResponse] -> Text
+notesToJson notes =
+  "[" ++ Text.join "," (List.map noteToJson notes) ++ "]"
+
+-- Handler: Create a new note
+-- POST /notes
+createNoteHandler : HandlerContext -> CreateNoteRequest -> '{IO} ApiResponse
+createNoteHandler ctx request = do
+  idText = ctx.generateId()
+  timestamp = ctx.getTimestamp()
+  noteId = NoteId.generate idText
+  note = Note.fromRequest noteId request timestamp
+
+  -- Update storage
+  currentStorage = Ref.read ctx.storage
+  newStorage = Storage.create currentStorage note
+  Ref.write ctx.storage newStorage
+
+  -- Return response
+  response = Note.toResponse note
+  ApiResponse.Success 201 (noteToJson response)
+
+-- Handler: Get a note by ID
+-- GET /notes/:id
+getNoteHandler : HandlerContext -> Text -> '{IO} ApiResponse
+getNoteHandler ctx idText = do
+  noteId = NoteId.generate idText
+  storage = Ref.read ctx.storage
+
+  match Storage.get storage noteId with
+    Some note ->
+      response = Note.toResponse note
+      ApiResponse.Success 200 (noteToJson response)
+    None ->
+      ApiResponse.Error 404 (errorJson "not_found" "Note not found")
+
+-- Handler: List all notes
+-- GET /notes
+listNotesHandler : HandlerContext -> '{IO} ApiResponse
+listNotesHandler ctx = do
+  storage = Ref.read ctx.storage
+  notes = Storage.list storage
+  responses = List.map Note.toResponse notes
+  ApiResponse.Success 200 (notesToJson responses)
+
+-- Handler: Update a note
+-- PUT /notes/:id
+updateNoteHandler : HandlerContext -> Text -> UpdateNoteRequest -> '{IO} ApiResponse
+updateNoteHandler ctx idText request = do
+  noteId = NoteId.generate idText
+  timestamp = ctx.getTimestamp()
+  storage = Ref.read ctx.storage
+
+  match Storage.get storage noteId with
+    Some note ->
+      updatedNote = Note.update note request timestamp
+      match Storage.update storage noteId updatedNote with
+        Some newStorage ->
+          Ref.write ctx.storage newStorage
+          response = Note.toResponse updatedNote
+          ApiResponse.Success 200 (noteToJson response)
+        None ->
+          ApiResponse.Error 500 (errorJson "internal_error" "Failed to update note")
+    None ->
+      ApiResponse.Error 404 (errorJson "not_found" "Note not found")
+
+-- Handler: Delete a note
+-- DELETE /notes/:id
+deleteNoteHandler : HandlerContext -> Text -> '{IO} ApiResponse
+deleteNoteHandler ctx idText = do
+  noteId = NoteId.generate idText
+  storage = Ref.read ctx.storage
+
+  match Storage.delete storage noteId with
+    Some newStorage ->
+      Ref.write ctx.storage newStorage
+      ApiResponse.Success 204 ""
+    None ->
+      ApiResponse.Error 404 (errorJson "not_found" "Note not found")
+
+-- Handler: Search notes by tag
+-- GET /notes/search/tag/:tag
+searchByTagHandler : HandlerContext -> Text -> '{IO} ApiResponse
+searchByTagHandler ctx tag = do
+  storage = Ref.read ctx.storage
+  notes = Storage.searchByTag storage tag
+  responses = List.map Note.toResponse notes
+  ApiResponse.Success 200 (notesToJson responses)
+
+-- Handler: Search notes by text
+-- GET /notes/search/text/:query
+searchByTextHandler : HandlerContext -> Text -> '{IO} ApiResponse
+searchByTextHandler ctx query = do
+  storage = Ref.read ctx.storage
+  notes = Storage.searchByText storage query
+  responses = List.map Note.toResponse notes
+  ApiResponse.Success 200 (notesToJson responses)
+
+-- Handler: Get all tags
+-- GET /tags
+getAllTagsHandler : HandlerContext -> '{IO} ApiResponse
+getAllTagsHandler ctx = do
+  storage = Ref.read ctx.storage
+  tags = Storage.getAllTags storage
+  tagsJson = "[" ++ Text.join "," (List.map (t -> "\"" ++ t ++ "\"") tags) ++ "]"
+  ApiResponse.Success 200 tagsJson
+
+-- Handler: Get statistics
+-- GET /stats
+getStatsHandler : HandlerContext -> '{IO} ApiResponse
+getStatsHandler ctx = do
+  storage = Ref.read ctx.storage
+  count = Storage.count storage
+  tags = Storage.getAllTags storage
+  tagCount = List.size tags
+  statsJson = "{\"totalNotes\":" ++ Nat.toText count ++
+              ",\"totalTags\":" ++ Nat.toText tagCount ++ "}"
+  ApiResponse.Success 200 statsJson

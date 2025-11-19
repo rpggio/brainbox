@@ -1,0 +1,363 @@
+-- Integration Tests
+-- End-to-end workflow tests simulating real user scenarios
+
+use .notes Note NoteId CreateNoteRequest UpdateNoteRequest
+use .storage Storage
+use .handlers HandlerContext ApiResponse
+use .tests TestResult assert
+
+-- Integration test: Complete note lifecycle
+test.integration.noteLifecycle : '{IO} TestResult
+test.integration.noteLifecycle = do
+  ctx = createTestContext()
+
+  -- Step 1: Create a note
+  createReq = CreateNoteRequest.CreateNoteRequest
+    "Project Plan"
+    "Initial project planning document"
+    ["work", "planning"]
+
+  createResult = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  -- Step 2: Verify it appears in list
+  listResult1 = listNotesHandler ctx
+  match !listResult1 with
+    ApiResponse.Success 200 body ->
+      if not (Text.contains "Project Plan" body) then
+        return TestResult.Fail "Note lifecycle - list after create" "Note not in list"
+    _ -> return TestResult.Fail "Note lifecycle - list" "List failed"
+
+  -- Step 3: Update the note
+  updateReq = UpdateNoteRequest.UpdateNoteRequest
+    (Some "Project Plan - Updated")
+    (Some "Updated with more details")
+    (Some ["work", "planning", "urgent"])
+
+  updateResult = updateNoteHandler ctx noteId updateReq
+  match !updateResult with
+    ApiResponse.Error _ _ ->
+      return TestResult.Fail "Note lifecycle - update" "Update failed"
+    _ -> ()
+
+  -- Step 4: Get the updated note
+  getResult = getNoteHandler ctx noteId
+  match !getResult with
+    ApiResponse.Success 200 body ->
+      if not (Text.contains "Updated" body && Text.contains "urgent" body) then
+        return TestResult.Fail "Note lifecycle - get updated" "Update not reflected"
+    _ -> return TestResult.Fail "Note lifecycle - get" "Get failed"
+
+  -- Step 5: Search for it by tag
+  searchResult = searchByTagHandler ctx "urgent"
+  match !searchResult with
+    ApiResponse.Success 200 body ->
+      if not (Text.contains "Project Plan" body) then
+        return TestResult.Fail "Note lifecycle - search" "Note not found in search"
+    _ -> return TestResult.Fail "Note lifecycle - search" "Search failed"
+
+  -- Step 6: Delete the note
+  deleteResult = deleteNoteHandler ctx noteId
+  match !deleteResult with
+    ApiResponse.Error _ _ ->
+      return TestResult.Fail "Note lifecycle - delete" "Delete failed"
+    _ -> ()
+
+  -- Step 7: Verify it's gone
+  getResult2 = getNoteHandler ctx noteId
+  match !getResult2 with
+    ApiResponse.Error 404 _ ->
+      TestResult.Pass "Complete note lifecycle works correctly"
+    _ ->
+      TestResult.Fail "Note lifecycle - verify delete" "Note still exists after delete"
+
+-- Integration test: Multiple users workflow
+test.integration.multipleContexts : '{IO} TestResult
+test.integration.multipleContexts = do
+  -- Simulate two different users/sessions
+  userCtx1 = createTestContext()
+  userCtx2 = createTestContext()
+
+  -- User 1 creates notes
+  req1 = CreateNoteRequest.CreateNoteRequest "User 1 Note 1" "Content" ["user1"]
+  req2 = CreateNoteRequest.CreateNoteRequest "User 1 Note 2" "Content" ["user1"]
+
+  _ = createNoteHandler userCtx1 req1
+  _ = createNoteHandler userCtx1 req2
+
+  -- User 2 creates notes
+  req3 = CreateNoteRequest.CreateNoteRequest "User 2 Note 1" "Content" ["user2"]
+
+  _ = createNoteHandler userCtx2 req3
+
+  -- Check each user's storage
+  storage1 = Ref.read userCtx1.storage
+  storage2 = Ref.read userCtx2.storage
+
+  count1 = Storage.count storage1
+  count2 = Storage.count storage2
+
+  if count1 == 2 && count2 == 1 then
+    TestResult.Pass "Multiple contexts maintain separate storage"
+  else
+    TestResult.Fail "Multiple contexts" "Storage not properly separated"
+
+-- Integration test: Bulk operations
+test.integration.bulkOperations : '{IO} TestResult
+test.integration.bulkOperations = do
+  ctx = createTestContext()
+
+  -- Create 10 notes
+  let
+    createNotes : Nat -> '{IO} ()
+    createNotes n =
+      if n == 0 then ()
+      else
+        req = CreateNoteRequest.CreateNoteRequest
+          ("Note " ++ Nat.toText n)
+          ("Content for note " ++ Nat.toText n)
+          ["bulk", "test"]
+        _ = createNoteHandler ctx req
+        createNotes (n - 1)
+  in
+    createNotes 10
+
+  -- Verify count
+  storage = Ref.read ctx.storage
+  count = Storage.count storage
+
+  if count != 10 then
+    return TestResult.Fail "Bulk operations - count" "Expected 10 notes"
+
+  -- List all notes
+  listResult = listNotesHandler ctx
+  match !listResult with
+    ApiResponse.Success 200 body ->
+      -- All notes should be present
+      if Text.contains "Note 1" body && Text.contains "Note 10" body then
+        TestResult.Pass "Bulk operations handle multiple notes correctly"
+      else
+        TestResult.Fail "Bulk operations - list" "Not all notes in list"
+    _ ->
+      TestResult.Fail "Bulk operations - list" "List failed"
+
+-- Integration test: Tag management workflow
+test.integration.tagManagement : '{IO} TestResult
+test.integration.tagManagement = do
+  ctx = createTestContext()
+
+  -- Create notes with various tags
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Content" ["work", "important"]
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Content" ["personal", "important"]
+  req3 = CreateNoteRequest.CreateNoteRequest "Note 3" "Content" ["work"]
+  req4 = CreateNoteRequest.CreateNoteRequest "Note 4" "Content" []
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+  _ = createNoteHandler ctx req4
+
+  -- Get all tags
+  tagsResult = getAllTagsHandler ctx
+  match !tagsResult with
+    ApiResponse.Success 200 body ->
+      let
+        hasWork = Text.contains "work" body
+        hasImportant = Text.contains "important" body
+        hasPersonal = Text.contains "personal" body
+      in
+        if not (hasWork && hasImportant && hasPersonal) then
+          return TestResult.Fail "Tag management - get all" "Missing tags"
+    _ ->
+      return TestResult.Fail "Tag management - get all" "Failed to get tags"
+
+  -- Search by "important" tag should return 2 notes
+  searchResult = searchByTagHandler ctx "important"
+  match !searchResult with
+    ApiResponse.Success 200 body ->
+      let
+        hasNote1 = Text.contains "Note 1" body
+        hasNote2 = Text.contains "Note 2" body
+        lacksNote3 = not (Text.contains "Note 3" body)
+        lacksNote4 = not (Text.contains "Note 4" body)
+      in
+        if hasNote1 && hasNote2 && lacksNote3 && lacksNote4 then
+          TestResult.Pass "Tag management workflow works correctly"
+        else
+          TestResult.Fail "Tag management - search" "Incorrect search results"
+    _ ->
+      TestResult.Fail "Tag management - search" "Search failed"
+
+-- Integration test: Search functionality
+test.integration.searchWorkflow : '{IO} TestResult
+test.integration.searchWorkflow = do
+  ctx = createTestContext()
+
+  -- Create diverse notes
+  req1 = CreateNoteRequest.CreateNoteRequest
+    "Meeting Notes - Q4 Planning"
+    "Discuss quarterly goals and objectives"
+    ["meeting", "planning"]
+
+  req2 = CreateNoteRequest.CreateNoteRequest
+    "Shopping List"
+    "Buy groceries for the week"
+    ["personal", "todo"]
+
+  req3 = CreateNoteRequest.CreateNoteRequest
+    "Team Meeting Agenda"
+    "Review project status and planning"
+    ["meeting", "work"]
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  -- Search by "meeting" tag
+  tagSearch = searchByTagHandler ctx "meeting"
+  match !tagSearch with
+    ApiResponse.Success 200 body ->
+      if not (Text.contains "Q4 Planning" body && Text.contains "Team Meeting" body) then
+        return TestResult.Fail "Search workflow - tag" "Missing expected notes"
+    _ ->
+      return TestResult.Fail "Search workflow - tag" "Tag search failed"
+
+  -- Search by "planning" text
+  textSearch = searchByTextHandler ctx "planning"
+  match !textSearch with
+    ApiResponse.Success 200 body ->
+      let
+        hasNote1 = Text.contains "Q4 Planning" body
+        hasNote3 = Text.contains "Team Meeting" body
+        lacksNote2 = not (Text.contains "Shopping" body)
+      in
+        if hasNote1 && hasNote3 && lacksNote2 then
+          TestResult.Pass "Search workflow works correctly"
+        else
+          TestResult.Fail "Search workflow - text" "Incorrect search results"
+    _ ->
+      TestResult.Fail "Search workflow - text" "Text search failed"
+
+-- Integration test: Update scenarios
+test.integration.updateScenarios : '{IO} TestResult
+test.integration.updateScenarios = do
+  ctx = createTestContext()
+
+  -- Create initial note
+  createReq = CreateNoteRequest.CreateNoteRequest "Original" "Original content" ["old"]
+  _ = createNoteHandler ctx createReq
+  noteId = "test-note-0"
+
+  -- Update only title
+  updateTitle = UpdateNoteRequest.UpdateNoteRequest (Some "New Title") None None
+  _ = updateNoteHandler ctx noteId updateTitle
+
+  getResult1 = getNoteHandler ctx noteId
+  match !getResult1 with
+    ApiResponse.Success 200 body ->
+      if not (Text.contains "New Title" body && Text.contains "Original content" body) then
+        return TestResult.Fail "Update scenarios - title only" "Content changed unexpectedly"
+    _ ->
+      return TestResult.Fail "Update scenarios" "Get failed"
+
+  -- Update only content
+  updateContent = UpdateNoteRequest.UpdateNoteRequest None (Some "New content") None
+  _ = updateNoteHandler ctx noteId updateContent
+
+  getResult2 = getNoteHandler ctx noteId
+  match !getResult2 with
+    ApiResponse.Success 200 body ->
+      if not (Text.contains "New Title" body && Text.contains "New content" body) then
+        return TestResult.Fail "Update scenarios - content only" "Title changed unexpectedly"
+    _ ->
+      return TestResult.Fail "Update scenarios" "Get failed"
+
+  -- Update only tags
+  updateTags = UpdateNoteRequest.UpdateNoteRequest None None (Some ["new", "tags"])
+  _ = updateNoteHandler ctx noteId updateTags
+
+  getResult3 = getNoteHandler ctx noteId
+  match !getResult3 with
+    ApiResponse.Success 200 body ->
+      if Text.contains "new" body && Text.contains "tags" body then
+        TestResult.Pass "Update scenarios handle partial updates correctly"
+      else
+        TestResult.Fail "Update scenarios - tags only" "Tags not updated"
+    _ ->
+      TestResult.Fail "Update scenarios" "Get failed"
+
+-- Integration test: Statistics tracking
+test.integration.statistics : '{IO} TestResult
+test.integration.statistics = do
+  ctx = createTestContext()
+
+  -- Initial stats should be zero
+  statsResult1 = getStatsHandler ctx
+  match !statsResult1 with
+    ApiResponse.Success 200 body ->
+      if not (Text.contains "\"totalNotes\":0" body) then
+        return TestResult.Fail "Statistics - initial" "Expected zero notes"
+    _ ->
+      return TestResult.Fail "Statistics" "Stats failed"
+
+  -- Add notes with tags
+  req1 = CreateNoteRequest.CreateNoteRequest "Note 1" "Content" ["tag1", "tag2"]
+  req2 = CreateNoteRequest.CreateNoteRequest "Note 2" "Content" ["tag2", "tag3"]
+  req3 = CreateNoteRequest.CreateNoteRequest "Note 3" "Content" ["tag3", "tag4"]
+
+  _ = createNoteHandler ctx req1
+  _ = createNoteHandler ctx req2
+  _ = createNoteHandler ctx req3
+
+  -- Stats should reflect changes
+  statsResult2 = getStatsHandler ctx
+  match !statsResult2 with
+    ApiResponse.Success 200 body ->
+      if Text.contains "\"totalNotes\":3" body && Text.contains "\"totalTags\":4" body then
+        ()
+      else
+        return TestResult.Fail "Statistics - after create" "Incorrect counts"
+    _ ->
+      return TestResult.Fail "Statistics" "Stats failed"
+
+  -- Delete a note
+  _ = deleteNoteHandler ctx "test-note-0"
+
+  -- Stats should update
+  statsResult3 = getStatsHandler ctx
+  match !statsResult3 with
+    ApiResponse.Success 200 body ->
+      if Text.contains "\"totalNotes\":2" body then
+        TestResult.Pass "Statistics track changes correctly"
+      else
+        TestResult.Fail "Statistics - after delete" "Count not updated"
+    _ ->
+      TestResult.Fail "Statistics" "Stats failed"
+
+-- Run all integration tests
+runIntegrationTests : '{IO} [TestResult]
+runIntegrationTests = do
+  printLine "Running integration tests..."
+  printLine ""
+
+  let
+    tests = [
+      test.integration.noteLifecycle,
+      test.integration.multipleContexts,
+      test.integration.bulkOperations,
+      test.integration.tagManagement,
+      test.integration.searchWorkflow,
+      test.integration.updateScenarios,
+      test.integration.statistics
+    ]
+
+    results = List.map (test -> !test) tests
+  in
+    results
+
+-- Main integration test runner
+integration.run : '{IO} ()
+integration.run = do
+  results = runIntegrationTests()
+  printTestResults results
+  ()
